@@ -570,6 +570,71 @@ kubectl -n immich logs deployment/immich-postgresql \
 
 ---
 
+## Future Kernel Upgrade Validation
+
+Future Ubuntu kernel upgrades should be treated as controlled compatibility tests until the upstream AppArmor/containerd fix is confirmed in the actual K3s runtime in use.
+
+Before upgrading:
+
+1. Check whether the installed or target K3s/containerd version includes the upstream fix for `containerd/containerd#14485/#14487`.
+2. Review the Ubuntu kernel/AppArmor changelog for relevant stacked-profile, signal, or ptrace changes.
+3. Confirm the current workaround is still installed and active:
+
+```bash
+systemctl cat k3s | grep -A3 -B2 apparmor_parser
+sudo aa-status | grep cri-containerd
+```
+
+4. Keep the current known-good kernel installed as a rollback option.
+
+For the first boot into a new kernel, use a one-time GRUB boot rather than permanently changing the default.
+
+After booting the new kernel, validate:
+
+```bash
+uname -r
+kubectl get pods -A
+kubectl -n immich get pods
+
+kubectl -n immich logs deployment/immich-postgresql \
+  --timestamps \
+  --tail=100
+
+sudo journalctl -k --since "10 minutes ago" \
+  | grep -Ei 'apparmor="DENIED".*(signal|ptrace).*cri-containerd'
+```
+
+Run the explicit AppArmor signal test:
+
+```bash
+sudo setpriv --reuid 65534 --regid 65534 --clear-groups \
+  aa-exec -p cri-containerd.apparmor.d -- \
+  sh -c 'sleep 30 & p=$!; kill -URG "$p"; rc=$?; kill "$p" 2>/dev/null; exit "$rc"'
+
+echo $?
+```
+
+Expected result:
+
+```text
+0
+```
+
+If the new kernel works with the compatibility profile in place, do **not** immediately remove the workaround. First verify that the K3s/containerd version actually contains the upstream fix.
+
+To determine whether the workaround is no longer required, test removal only during a maintenance window:
+
+1. Keep a known-good kernel installed.
+2. Temporarily disable the K3s AppArmor systemd drop-in and custom profile loading.
+3. Restart/reboot into the target kernel.
+4. Repeat the pod, PostgreSQL, signal-test, and AppArmor-denial checks above.
+5. If signal/ptrace denials or PostgreSQL startup failures return, restore the workaround immediately.
+6. If all tests remain healthy without the custom profile, the workaround can be retired.
+
+The key rule is: **a newer kernel or K3s version alone is not proof that the issue is fixed. Validate the actual runtime behavior before removing the compatibility profile.**
+
+---
+
 ## Future Cleanup
 
 This local AppArmor profile is a compatibility workaround and should not become permanent configuration without review.
