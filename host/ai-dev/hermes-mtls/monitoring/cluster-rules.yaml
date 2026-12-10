@@ -1,0 +1,42 @@
+# Owner-applied only after verifying live ruleSelector and metric labels; not an Argo app path.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: hermes-mtls-issuance-and-delivery
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: hermes-mtls-issuance-and-delivery
+      rules:
+        - alert: HermesCertificateMetricMissing
+          expr: |
+            absent(certmanager_certificate_expiration_timestamp_seconds{namespace="hermes-webapp",name="hermes-backend-server"})
+            or absent(certmanager_certificate_expiration_timestamp_seconds{namespace="hermes-webapp",name="hermes-traefik-client"})
+            or absent(certmanager_certificate_expiration_timestamp_seconds{namespace="hermes-webapp",name="hermes-client-ca"})
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: A named Hermes certificate metric is missing
+        - alert: HermesLeafCertificateExpiring
+          expr: certmanager_certificate_expiration_timestamp_seconds{namespace="hermes-webapp",name=~"hermes-(backend-server|traefik-client)"} - time() < 259200
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: A Hermes mTLS leaf expires in less than three days
+        - alert: HermesDedicatedClientCAExpiring
+          expr: certmanager_certificate_expiration_timestamp_seconds{namespace="hermes-webapp",name="hermes-client-ca"} - time() < 3888000
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: Dedicated Hermes client CA rotation needs owner scheduling
+        - alert: HermesKubernetesDeliveryStale
+          expr: |
+            time() - kube_cronjob_status_last_successful_time{namespace="hermes-webapp",cronjob="hermes-server-leaf-delivery"} > 900
+            or absent(kube_cronjob_status_last_successful_time{namespace="hermes-webapp",cronjob="hermes-server-leaf-delivery"})
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: No recent successful Kubernetes delivery to the guest inbox
+            description: This alert does not check guest installation or the served certificate.

@@ -3,11 +3,15 @@ kind: Service
 metadata:
   name: hermes-webapp
   namespace: hermes-webapp
+  annotations:
+    traefik.ingress.kubernetes.io/service.serversscheme: https
+    traefik.ingress.kubernetes.io/service.serverstransport: hermes-webapp-hermes-upstream@kubernetescrd
 spec:
   type: ClusterIP
   ports:
-    - name: http
+    - name: https
       port: 9120
+      targetPort: 9443
       protocol: TCP
 ---
 apiVersion: discovery.k8s.io/v1
@@ -20,8 +24,8 @@ metadata:
     endpointslice.kubernetes.io/managed-by: homelab-gitops
 addressType: IPv4
 ports:
-  - name: http
-    port: 9120
+  - name: https
+    port: 9443
     protocol: TCP
 endpoints:
   - addresses:
@@ -39,6 +43,31 @@ spec:
     sourceRange:
       - 192.168.1.0/24
 ---
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: hermes-upstream
+  namespace: hermes-webapp
+spec:
+  serverName: hermes-backend.homelab.com
+  insecureSkipVerify: false
+  rootCAs:
+    - configMap: hermes-upstream-ca
+  certificatesSecrets:
+    - hermes-traefik-client-tls
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: hermes-headers
+  namespace: hermes-webapp
+spec:
+  headers:
+    customRequestHeaders:
+      Forwarded: ""
+      X-Forwarded-Prefix: ""
+      X-Forwarded-Proto: https
+---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -48,7 +77,7 @@ metadata:
     cert-manager.io/cluster-issuer: homelab-ca-issuer
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
-    traefik.ingress.kubernetes.io/router.middlewares: hermes-webapp-lan-only@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: hermes-webapp-lan-only@kubernetescrd,hermes-webapp-hermes-headers@kubernetescrd
 spec:
   ingressClassName: traefik-ingress
   tls:
@@ -65,4 +94,4 @@ spec:
               service:
                 name: hermes-webapp
                 port:
-                  name: http
+                  name: https

@@ -1,0 +1,89 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hermes-leaf-delivery
+  namespace: hermes-webapp
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: hermes-server-leaf-delivery
+  namespace: hermes-webapp
+spec:
+  # The owner syncs this application only after installing the guest receiver.
+  suspend: false
+  schedule: '*/5 * * * *'
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 40
+      template:
+        spec:
+          serviceAccountName: hermes-leaf-delivery
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            fsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: send
+              image: docker.io/alpine/git@sha256:4a0e72d49596a1f5d3701aeedafdadc5c0da4062be4657c7bdc4017387f591cc
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests: {cpu: 10m, memory: 16Mi}
+                limits: {cpu: 100m, memory: 64Mi}
+              command: [/bin/sh, -ec]
+              args:
+                - |
+                  umask 077
+                  cp /ssh/id_ed25519 /scratch/id
+                  chmod 600 /scratch/id
+                  snapshot=$(readlink -f /leaf/..data)
+                  test -s "$snapshot/tls.crt" && test -s "$snapshot/tls.key"
+                  {
+                    printf 'hermes-server-leaf-v1\n'
+                    base64 < "$snapshot/tls.crt" | tr -d '\n'; printf '\n'
+                    base64 < "$snapshot/tls.key" | tr -d '\n'; printf '\n'
+                  } > /scratch/parcel
+                  test "$(wc -c < /scratch/parcel)" -le 24576
+                  ssh -F /dev/null -T -o BatchMode=yes -o StrictHostKeyChecking=yes \
+                    -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/ssh/known_hosts \
+                    -o IdentitiesOnly=yes -o ClearAllForwardings=yes -o ConnectTimeout=5 \
+                    -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -i /scratch/id \
+                    hermes-certdrop@192.168.122.10 deliver-v1 < /scratch/parcel
+              volumeMounts:
+                - {name: leaf, mountPath: /leaf, readOnly: true}
+                - {name: ssh, mountPath: /ssh, readOnly: true}
+                - {name: scratch, mountPath: /scratch}
+          volumes:
+            - name: leaf
+              secret:
+                secretName: hermes-backend-server-tls
+                defaultMode: 0440
+                items:
+                  - {key: tls.key, path: tls.key}
+                  - {key: tls.crt, path: tls.crt}
+            - name: ssh
+              secret:
+                secretName: hermes-backend-delivery-ssh
+                defaultMode: 0440
+                items:
+                  - {key: id_ed25519, path: id_ed25519}
+                  - {key: known_hosts, path: known_hosts}
+            - name: scratch
+              emptyDir:
+                medium: Memory
+                sizeLimit: 1Mi

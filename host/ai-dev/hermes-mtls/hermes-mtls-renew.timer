@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Hermes backend leaf delivery and expiry
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+Unit=hermes-mtls-renew.service
+
+[Install]
+WantedBy=timers.target

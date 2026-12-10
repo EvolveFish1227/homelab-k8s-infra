@@ -1,0 +1,52 @@
+# Enable only after the existing monitored collector safely relays the ai-dev status.prom.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: hermes-mtls-guest
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: hermes-mtls-guest
+      rules:
+        - alert: HermesGuestStatusStale
+          expr: |
+            absent(hermes_mtls_guest_check_timestamp_seconds)
+            or (time() - hermes_mtls_guest_check_timestamp_seconds > 180)
+            or (hermes_mtls_guest_check_timestamp_seconds - time() > 60)
+          for: 3m
+          labels: {severity: warning}
+          annotations:
+            summary: No recent trustworthy renewal status from ai-dev
+        - alert: HermesGuestLeafNotInstalled
+          expr: hermes_mtls_guest_installed != 1
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: The guest has no installed backend leaf
+        - alert: HermesGuestServingNotVerified
+          expr: hermes_mtls_guest_served_verified != 1 or hermes_mtls_guest_transaction_pending == 1
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: A fresh TLS connection did not verify the guest's selected leaf
+        - alert: HermesGuestRenewalFailed
+          expr: hermes_mtls_guest_renewal_ok != 1
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: ai-dev renewal failed independently of delivery
+        - alert: HermesGuestInstalledLeafExpiring
+          expr: (hermes_mtls_guest_installed_not_after_seconds > 0) and (hermes_mtls_guest_installed_not_after_seconds - time() < 259200)
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: The installed ai-dev server leaf expires in less than three days
+        - alert: HermesGuestClientTrustExpiring
+          expr: hermes_mtls_guest_client_ca_not_after_seconds - time() < 3888000
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: A deployed client trust anchor is expiring or unreadable
+            description: The guest reports the earliest expiry during an overlap; cluster CA status alone is insufficient.
