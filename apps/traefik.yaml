@@ -13,6 +13,9 @@ spec:
       values: |
         additionalArguments:
           - "--serverstransport.insecureskipverify=true"
+        service:
+          spec:
+            externalTrafficPolicy: Local
         providers:
           kubernetesIngress:
             enabled: true
