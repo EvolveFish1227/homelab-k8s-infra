@@ -2,9 +2,13 @@
 """Bounded SSH receiver and one-purpose privileged server leaf installer."""
 import base64
 import binascii
+from contextlib import contextmanager
 from datetime import datetime, timezone
+import fcntl
 import grp
 import hashlib
+from itertools import islice
+import json
 import os
 from pathlib import Path
 import pwd
@@ -21,6 +25,7 @@ import time
 
 ROOT = Path('/var/lib/hermes-mtls')
 CA = Path('/etc/hermes-mtls/server-ca.pem')
+CLIENT_CA = Path('/etc/hermes-mtls/client-ca.pem')
 HOST = 'hermes-backend.homelab.com'
 ADDRESS = ('192.168.122.10', 9443)
 MAX = 24 * 1024
@@ -48,19 +53,57 @@ def decode(parcel):
 def receive():
     if os.environ.get('SSH_ORIGINAL_COMMAND') != 'deliver-v1':
         raise ValueError('command refused')
-    signal.alarm(15)
-    parcel = sys.stdin.buffer.read(MAX+1)
-    decode(parcel)
-    with tempfile.NamedTemporaryFile(dir=ROOT/'inbox', delete=False) as out:
-        p=Path(out.name)
+    with exclusive(ROOT/'receive.lock'):
+        clean_incoming()
+        signal.alarm(15)
         try:
-            out.write(parcel)
-            out.flush()
-            os.fsync(out.fileno())
-            os.replace(p, ROOT/'inbox/pending')
+            parcel=sys.stdin.buffer.read(MAX+1)
+            decode(parcel)
+            atomic_write(ROOT/'inbox/pending',parcel,0o600,tempname='.incoming')
         finally:
-            p.unlink(missing_ok=True)
+            signal.alarm(0)
     print('STAGED (not yet installed)')
+
+
+@contextmanager
+def exclusive(path):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def sync_dir(path):
+    fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+
+
+def atomic_write(path, content, mode, tempname=None):
+    temporary=path.with_name(tempname or '.'+path.name+'.next')
+    temporary.unlink(missing_ok=True)
+    fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode)
+    try:
+        with os.fdopen(fd,'wb') as out:
+            os.fchmod(out.fileno(),mode)
+            out.write(content); out.flush(); os.fsync(out.fileno())
+        os.replace(temporary,path)
+        sync_dir(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def clean_incoming():
+    inbox=ROOT/'inbox'
+    (inbox/'.incoming').unlink(missing_ok=True)
+    # Bound migration cleanup of the previous receiver's random temporary files.
+    with os.scandir(inbox) as entries:
+        for item in islice(entries,64):
+            if re.fullmatch(r'tmp[a-z0-9_]{8}',item.name) and item.is_file(follow_symlinks=False):
+                if item.stat(follow_symlinks=False).st_mtime < time.time()-120:
+                    Path(item.path).unlink(missing_ok=True)
 
 
 def read_claim(path, uid):
@@ -81,8 +124,22 @@ def crypto(*args):
 
 def details(path):
     der=crypto('x509','-in',path,'-outform','DER')
-    end=crypto('x509','-in',path,'-noout','-enddate','-dateopt','iso_8601').decode().strip().removeprefix('notAfter=')
-    return hashlib.sha256(der).hexdigest(), datetime.fromisoformat(end.replace('Z','+00:00')).timestamp()
+    return hashlib.sha256(der).hexdigest(), not_after(crypto('x509','-in',path,'-noout','-enddate','-dateopt','iso_8601'))
+
+
+def not_after(output):
+    end=output.decode().strip().removeprefix('notAfter=')
+    return datetime.fromisoformat(end.replace('Z','+00:00')).timestamp()
+
+
+def client_ca_expiry(path):
+    with path.open('rb') as stream:
+        data=stream.read(65537)
+    anchors=re.findall(rb'-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----',data)
+    if len(data)>65536 or not (1<=len(anchors)<=4):
+        raise ValueError('invalid client CA bundle budget')
+    return min(not_after(subprocess.run(['/usr/bin/openssl','x509','-noout','-enddate','-dateopt','iso_8601'],
+                       input=pem,capture_output=True,check=True,timeout=4).stdout) for pem in anchors)
 
 
 def validate(cert, key, ca, directory):
@@ -109,21 +166,99 @@ def switch(versions, version):
     link.unlink(missing_ok=True)
     link.symlink_to(version)
     os.replace(link,versions/'current')
+    sync_dir(versions)
 
 
-def activate(versions, target, check, restore):
+def current_version(versions):
     current=versions/'current'
-    prev=os.readlink(current) if current.is_symlink() else None
-    switch(versions,target)
+    if current.is_symlink():
+        target=os.readlink(current)
+        if not re.fullmatch(r'tmp[-_a-z0-9]+',target):
+            raise ValueError('invalid current leaf version')
+        return target
+    if current.exists():
+        raise ValueError('current leaf is not a managed symlink')
+    return None
+
+
+def load_state(versions):
     try:
-        check()
-    except Exception:
-        if prev:
-            switch(versions,prev)
-            restore()
-        else:
-            current.unlink()
+        state=json.loads((versions/'activation.json').read_text())
+    except FileNotFoundError:
+        return None
+    if not isinstance(state,dict) or state.get('phase') not in ('staged','activated','verified','rollback'):
+        raise ValueError('invalid activation journal')
+    for path in (state.get('target'),state.get('previous')):
+        if path is not None and (not isinstance(path,str) or not re.fullmatch(r'tmp[-_a-z0-9]+',path)):
+            raise ValueError('invalid journal version')
+    if (not state.get('target') or not isinstance(state.get('fingerprint'),str)
+            or not re.fullmatch(r'[0-9a-f]{64}',state['fingerprint'])
+            or (state['phase']=='rollback' and not state.get('previous'))):
+        raise ValueError('incomplete activation journal')
+    return state
+
+
+def save_state(versions,state):
+    atomic_write(versions/'activation.json',json.dumps(state,sort_keys=True).encode()+b'\n',0o600)
+    return state
+
+
+def stage_activation(versions,target,fingerprint):
+    previous=current_version(versions)
+    return save_state(versions,{'phase':'staged','target':target,'previous':previous,'fingerprint':fingerprint})
+
+
+def reconcile(versions,active,reload,check):
+    current=current_version(versions)
+    state=load_state(versions)
+    if state is None:
+        if current is None:
+            return None
+        # Adopt legacy on-disk layout as unverified, not a known-good activation.
+        fp,_=details(versions/current/'tls.crt')
+        state=save_state(versions,{'phase':'activated','target':current,'previous':None,'fingerprint':fp})
+    target, previous=state['target'],state['previous']
+    if current not in (target,previous):
+        raise ValueError('current link disagrees with activation journal')
+    if state['phase']!='rollback' and details(versions/target/'tls.crt')[0]!=state['fingerprint']:
+        raise ValueError('candidate leaf disagrees with activation journal')
+    if state['phase']=='staged':
+        if current!=target:
+            switch(versions,target)
+        state=save_state(versions,{**state,'phase':'activated'})
+        current=target
+    if state['phase']=='rollback':
+        if current!=previous:
+            switch(versions,previous)
+        if not active:
+            return state
+        fp,_=details(versions/previous/'tls.crt')
+        ensure_served(fp,reload,check)
+        return save_state(versions,{'phase':'verified','target':previous,'previous':None,
+                                    'fingerprint':fp,'rejected':state['fingerprint']})
+    fp=state['fingerprint']
+    if current!=target:
+        raise ValueError('installed leaf disagrees with activation journal')
+    if not active:
+        return state
+    try:
+        ensure_served(fp,reload,check)
+    except (ValueError,OSError,subprocess.SubprocessError):
+        if previous and state['phase']=='activated':
+            save_state(versions,{**state,'phase':'rollback'})
+            reconcile(versions,active,reload,check)
         raise
+    if state['phase']!='verified':
+        return save_state(versions,{**state,'phase':'verified'})
+    return state
+
+
+def ensure_served(fingerprint,reload,check):
+    try:
+        check(fingerprint)
+    except (ValueError,OSError):
+        reload()
+        check(fingerprint)
 
 
 def ctl(*args, checked=True):
@@ -132,7 +267,7 @@ def ctl(*args, checked=True):
 
 def probe(fingerprint):
     # TLS 1.3 presents the server leaf before its no-client-cert rejection. Do not send HTTP.
-    for _ in range(10):
+    for _ in range(6):
         try:
             context=ssl.create_default_context(cafile=str(CA))
             context.minimum_version=ssl.TLSVersion.TLSv1_3
@@ -147,28 +282,89 @@ def probe(fingerprint):
 
 
 def renew():
-    return process_renewal()
-
-
-def process_renewal():
-    claim_dir=Path(tempfile.mkdtemp(dir=ROOT/'processing'))
-    try:
-        return process_claim(claim_dir/'parcel')
-    finally:
+    with exclusive(ROOT/'renew.lock'):
+        versions=ROOT/'keys'
+        # Clear old proof before any link or listener change, including an interrupted run.
+        publish_status(versions,verified=False,ok=False)
         try:
-            claim_dir.rmdir()
-        except OSError:
-            pass  # Keep a suspicious non-empty directory confined in the root-only processing path.
+            verified=process_renewal(versions)
+        except (ValueError,OSError,subprocess.SubprocessError):
+            publish_status(versions,verified=False,ok=False)
+            raise
+        publish_status(versions,verified=verified,ok=True)
 
 
-def process_claim(claim):
-    pending=ROOT/'inbox/pending'; versions=ROOT/'keys'
-    current=versions/'current'; claimed=False
+def publish_status(versions,verified,ok):
+    installed=False; expiry=0; pending=True
     try:
-        os.replace(pending,claim)
-        claimed=True
-    except FileNotFoundError:
-        pass
+        selected=current_version(versions)
+        state=load_state(versions)
+        pending=bool(state and state['phase']!='verified')
+        if selected:
+            _,expiry=details(versions/selected/'tls.crt')
+            installed=True
+    except (ValueError,OSError,subprocess.SubprocessError):
+        verified=False; ok=False
+    try:
+        client_ca_end=int(client_ca_expiry(CLIENT_CA))
+    except (ValueError,OSError,subprocess.SubprocessError):
+        client_ca_end=0
+    points={
+        'check_timestamp_seconds':int(time.time()), 'installed':int(installed),
+        'installed_not_after_seconds':int(expiry), 'served_verified':int(verified and installed),
+        'transaction_pending':int(pending), 'renewal_ok':int(ok),
+        'client_ca_not_after_seconds':client_ca_end,
+    }
+    atomic_write(ROOT/'status.prom',''.join(f'hermes_mtls_guest_{k} {v}\n' for k,v in points.items()).encode(),0o644)
+
+
+def process_renewal(versions):
+    try:
+        with exclusive(ROOT/'receive.lock'):
+            clean_incoming()
+    except BlockingIOError:
+        pass  # A live receiver owns the temporary file.
+    active=ctl('is-active','--quiet','hermes-mtls.service',checked=False)==0
+    def reload(): ctl('reload','hermes-mtls.service')
+    journal=load_state(versions)
+    # Resolve interrupted transactions first. A completed transaction does not
+    # require the old leaf to pass TLS before accepting a valid replacement.
+    if journal and journal['phase']!='verified':
+        state=reconcile(versions,active,reload,probe)
+    else:
+        state=reconcile(versions,False,reload,probe)  # Check the disk/journal invariant.
+        if state and state['phase']!='verified':
+            state=reconcile(versions,active,reload,probe)  # First run over a legacy link.
+        else:
+            state=process_claim(versions,state,active,reload)
+        if state is None:
+            state=reconcile(versions,active,reload,probe)
+    selected=current_version(versions)
+    if not selected:
+        raise ValueError('no installed backend certificate')
+    fp,end=details(versions/selected/'tls.crt')
+    if end < time.time()+MIN_LIFE:
+        raise ValueError('backend leaf expires within three days; alert and recover before expiry')
+    keep={selected,state['target'],state['previous']}
+    for folder in versions.glob('tmp*'):
+        if folder.name not in keep and not folder.is_symlink() and folder.is_dir():
+            shutil.rmtree(folder)
+    print(f'backend leaf sha256={fp}; phase={state["phase"]}; expires={datetime.fromtimestamp(end,timezone.utc).isoformat()}')
+    return active and state['phase']=='verified'
+
+
+def process_claim(versions,state,active,reload):
+    pending=ROOT/'inbox/pending'; claim=ROOT/'processing/parcel'
+    current=versions/'current'; claimed=False
+    if claim.exists() or claim.is_symlink():
+        claimed=True  # Resume an interrupted claim before moving the latest delivery.
+    else:
+        try:
+            os.replace(pending,claim)
+            sync_dir(claim.parent); sync_dir(pending.parent)
+            claimed=True
+        except FileNotFoundError:
+            pass
     if claimed:
         staging=Path(tempfile.mkdtemp(dir=versions))
         try:
@@ -179,27 +375,19 @@ def process_claim(claim):
             if not prior or prior[0]!=fingerprint:
                 if prior and expiry<=prior[1]:
                     raise ValueError('refusing stale or rollback leaf')
+                if state and fingerprint==state.get('rejected'):
+                    raise ValueError('refusing a previously rejected leaf; deliver a new revision')
                 group=grp.getgrnam('hermes-mtls').gr_gid
                 os.chown(staging,0,group); staging.chmod(0o750)
                 for item in staging.iterdir():
                     os.chown(item,0,group); item.chmod(0o640)
-                active=ctl('is-active','--quiet','hermes-mtls.service',checked=False)==0
-                def reload():
-                    if active: ctl('reload','hermes-mtls.service')
-                def accept():
-                    reload()
-                    if active: probe(fingerprint)
-                def restore():
-                    reload()
-                    if active and prior: probe(prior[0])
-                prior_version=os.readlink(current) if current.is_symlink() else None
-                activate(versions,staging.name,accept,restore)
-                keep={staging.name,prior_version}
+                    with item.open('rb') as handle: os.fsync(handle.fileno())
+                sync_dir(staging); sync_dir(versions)
+                target=staging.name
+                # Do not remove this directory if a journal write got as far as its rename.
                 staging=None
-                for folder in versions.glob('tmp*'):
-                    if folder.name not in keep and not folder.is_symlink() and folder.is_dir():
-                        shutil.rmtree(folder)
-                print(f'installed leaf sha256={fingerprint}; served check={"verified" if active else "pending initial start"}')
+                stage_activation(versions,target,fingerprint)
+                return reconcile(versions,active,reload,probe)
         finally:
             if staging is not None: shutil.rmtree(staging)
             if claim.is_dir() and not claim.is_symlink():
@@ -209,12 +397,7 @@ def process_claim(claim):
                     pass
             else:
                 claim.unlink(missing_ok=True)
-    if not current.is_symlink():
-        raise ValueError('no installed backend certificate')
-    fp,end=details(current/'tls.crt')
-    if end < time.time()+MIN_LIFE:
-        raise ValueError('backend leaf expires within three days; alert and recover before expiry')
-    print(f'backend leaf sha256={fp}; expires={datetime.fromtimestamp(end,timezone.utc).isoformat()}')
+            sync_dir(claim.parent)
 
 
 if __name__=='__main__':
