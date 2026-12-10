@@ -1,0 +1,68 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: hermes-webapp
+  namespace: hermes-webapp
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 9120
+      protocol: TCP
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: hermes-webapp-ai-dev
+  namespace: hermes-webapp
+  labels:
+    kubernetes.io/service-name: hermes-webapp
+    endpointslice.kubernetes.io/managed-by: homelab-gitops
+addressType: IPv4
+ports:
+  - name: http
+    port: 9120
+    protocol: TCP
+endpoints:
+  - addresses:
+      - 192.168.122.10
+    conditions:
+      ready: true
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: lan-only
+  namespace: hermes-webapp
+spec:
+  ipAllowList:
+    sourceRange:
+      - 192.168.1.0/24
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: hermes-webapp
+  namespace: hermes-webapp
+  annotations:
+    cert-manager.io/cluster-issuer: homelab-ca-issuer
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    traefik.ingress.kubernetes.io/router.middlewares: hermes-webapp-lan-only@kubernetescrd
+spec:
+  ingressClassName: traefik-ingress
+  tls:
+    - hosts:
+        - hermes.homelab.com
+      secretName: hermes-webapp-tls
+  rules:
+    - host: hermes.homelab.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: hermes-webapp
+                port:
+                  name: http
