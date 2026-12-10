@@ -1,0 +1,84 @@
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: hermes-client-bootstrap
+  namespace: hermes-webapp
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: hermes-client-ca
+  namespace: hermes-webapp
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  isCA: true
+  commonName: hermes-traefik-client-only-ca
+  secretName: hermes-client-ca-tls
+  duration: 43800h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  usages: [cert sign, crl sign]
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: hermes-client-bootstrap
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: hermes-client-only
+  namespace: hermes-webapp
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  ca:
+    secretName: hermes-client-ca-tls
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: hermes-traefik-client
+  namespace: hermes-webapp
+spec:
+  secretName: hermes-traefik-client-tls
+  dnsNames: [traefik-client.hermes.homelab.com]
+  duration: 720h
+  renewBefore: 168h
+  usages: [digital signature, client auth]
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: hermes-client-only
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: hermes-backend-server
+  namespace: hermes-webapp
+spec:
+  secretName: hermes-backend-server-tls
+  dnsNames: [hermes-backend.homelab.com]
+  duration: 720h
+  renewBefore: 168h
+  usages: [digital signature, server auth]
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    encoding: PKCS8
+    rotationPolicy: Always
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: homelab-ca-issuer

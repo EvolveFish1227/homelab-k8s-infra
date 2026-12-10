@@ -1,0 +1,16 @@
+destroy table inet hermes_mtls_guard
+table inet hermes_mtls_guard {
+  chain input {
+    type filter hook input priority filter; policy accept;
+    iifname != "lo" tcp dport 9120 counter drop
+    iifname "lo" ip daddr 192.168.122.10 tcp dport 9443 counter accept
+    iifname "ens2" ip saddr 192.168.122.1 ip daddr 192.168.122.10 tcp dport 9443 counter accept
+    tcp dport 9443 counter drop
+  }
+  chain output {
+    type filter hook output priority filter; policy accept;
+    oifname "lo" ip daddr 127.0.0.1 tcp dport 9120 meta skuid __STUNNEL_UID__ counter accept
+    oifname "lo" tcp dport 9120 counter drop
+    oifname "lo" ip daddr 192.168.122.10 tcp dport 9443 meta skuid != 0 counter drop
+  }
+}

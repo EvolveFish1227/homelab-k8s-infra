@@ -1,0 +1,16 @@
+[Unit]
+Description=Load dedicated Hermes Webapp TLS filter (no global flush)
+DefaultDependencies=no
+After=local-fs.target systemd-sysusers.service
+Before=network-pre.target hermes-mtls.service user@1001.service shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/hermes-mtls/firewall.nft
+ExecReload=/usr/sbin/nft -f /etc/hermes-mtls/firewall.nft
+
+[Install]
+WantedBy=sysinit.target

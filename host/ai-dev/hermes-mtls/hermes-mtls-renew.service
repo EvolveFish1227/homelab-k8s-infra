@@ -1,0 +1,15 @@
+[Unit]
+Description=Validate and install only the Hermes backend server leaf
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/local/libexec/hermes-mtls-leaf renew
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+ReadWritePaths=/var/lib/hermes-mtls
+TimeoutStartSec=45s
