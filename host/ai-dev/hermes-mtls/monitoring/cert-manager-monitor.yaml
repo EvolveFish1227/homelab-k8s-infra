@@ -1,4 +1,5 @@
-# Owner-applied only if the existing Prometheus has no usable cert-manager scrape.
+# Conditional only: do not enable when an existing selected job scrapes this endpoint.
+# First verify effective target URLs, retained labels and one series per certificate.
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
@@ -22,5 +23,5 @@ spec:
       honorLabels: true
       metricRelabelings:
         - sourceLabels: [__name__, namespace, name]
-          regex: 'certmanager_certificate_expiration_timestamp_seconds;hermes-webapp;hermes-(backend-server|traefik-client|client-ca)'
+          regex: 'certmanager_certificate_expiration_timestamp_seconds;hermes-webapp;hermes-(backend-server|traefik-client|client-ca|webapp-tls)'
           action: keep
