@@ -6,6 +6,12 @@ The PKI Application is synced separately and first, after the guest receiver and
 
 Rollback must disable only the Hermes Ingress and retain loopback and the firewall, or restore the last verified mTLS route and credential set. Do not restore a network-reachable HTTP upstream. Record rollback evidence separately from `Synced/Healthy`.
 
+### Guest firewall and native CLI
+
+Traefik reaches the guest stunnel listener over verified mTLS on TCP 9443. stunnel forwards to the native API on `127.0.0.1:9120`. The installed Hermes CLI also discovers and connects to that native endpoint. The loopback output chain permits exactly the `hermes-mtls` and `hermes` UIDs for IPv4 `127.0.0.1:9120` before dropping other loopback traffic to port 9120. The input chain drops non-loopback traffic to that port. Backend TLS still requires the approved client identity.
+
+The [firewall owner runbook](hermes-mtls-firewall-owner.md) is the source for initial installation, upgrades, reinstalls and guest recovery. Its installer resolves both account UIDs for every invocation and uses the Hermes UID to preserve boot ordering before its user manager. Acceptance includes a real Hermes CLI command against the managed gateway, both authorized loopback clients, and denied local, direct network and unauthenticated TLS clients.
+
 ### Renewal and dedicated client trust
 
 The guest renewer persists staged, activated, verified and rollback phases with an atomic, fsynced journal. Selection on disk is not readiness: after an interrupted activation or a same-leaf delivery, prove the selected fingerprint on a new TLS connection. The forced SSH receiver accepts one bounded parcel at a time. Its acknowledgment means a durable inbox delivery, not installation.
