@@ -1,0 +1,31 @@
+[Unit]
+Description=Dedicated textfile-only exporter for Hermes mTLS evidence
+After=network-online.target systemd-tmpfiles-setup.service
+Wants=network-online.target
+StartLimitIntervalSec=60s
+StartLimitBurst=3
+
+[Service]
+Type=simple
+DynamicUser=yes
+Environment=HERMES_MTLS_METRICS_LISTEN=127.0.0.1:9913
+RootDirectory=/opt/hermes-mtls-metrics/root
+BindReadOnlyPaths=/usr /lib /lib64
+BindReadOnlyPaths=/opt/hermes-mtls-metrics/node_exporter:/node_exporter
+BindReadOnlyPaths=/run/hermes-mtls-metrics:/export
+ExecStart=/node_exporter --collector.disable-defaults --collector.textfile --collector.textfile.directory=/export --web.disable-exporter-metrics --web.max-requests=4 --web.listen-address=${HERMES_MTLS_METRICS_LISTEN}
+Restart=on-failure
+RestartSec=5s
+CPUQuota=25%
+MemoryMax=128M
+MemorySwapMax=0
+TasksMax=32
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET
+RestrictNamespaces=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,30 @@
+[Unit]
+Description=Publish the seven Hermes mTLS guest status gauges
+After=systemd-tmpfiles-setup.service
+StartLimitIntervalSec=60s
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+User=hermes-metrics-publish
+Group=hermes-metrics-publish
+RootDirectory=/opt/hermes-mtls-metrics/root
+BindReadOnlyPaths=/usr /lib /lib64
+BindReadOnlyPaths=/opt/hermes-mtls-metrics/publisher.py:/publisher.py
+BindReadOnlyPaths=/var/lib/hermes-mtls/status.prom:/status-input.prom
+BindPaths=/run/hermes-mtls-metrics:/export
+ExecStart=/usr/bin/python3 -IB /publisher.py --relay-guest-status /status-input.prom --output /export/status.prom
+TimeoutStartSec=10s
+Restart=no
+CPUQuota=20%
+MemoryMax=64M
+MemorySwapMax=0
+TasksMax=8
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/export
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes

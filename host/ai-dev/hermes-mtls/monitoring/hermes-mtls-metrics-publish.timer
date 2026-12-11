@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the read-only Hermes mTLS metrics staging file
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

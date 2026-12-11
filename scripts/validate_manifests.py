@@ -41,6 +41,50 @@ def parse_yaml(text, description):
     return documents
 
 
+def validate_deferred_hermes_monitoring(root, resources):
+    deferred = root / "host/ai-dev/hermes-mtls/monitoring"
+    group = "monitoring.coreos.com"
+
+    def identity(doc):
+        return (doc["apiVersion"].split("/", 1)[0], doc["kind"], doc["metadata"]["name"])
+
+    expected = {
+        (group, "PrometheusRule", "hermes-mtls-guest"),
+        (group, "PrometheusRule", "hermes-mtls-issuance-and-delivery"),
+        (group, "ScrapeConfig", "hermes-mtls-guest"),
+        (group, "ServiceMonitor", "hermes-cert-manager-expiry"),
+    }
+    if deferred.resolve() != deferred:
+        raise ValueError("Hermes monitoring candidate directory must not be a symlink")
+    # Reserve these resource identities by kind and name, not by YAML filename.
+    for relative, docs in resources.items():
+        for doc in docs:
+            if identity(doc) in expected:
+                raise ValueError(f"{relative}: candidate-only monitoring resource {identity(doc)}")
+            if doc["kind"] != "Application":
+                continue
+            spec = doc["spec"]
+            sources = [spec.get("source") or {}, *(spec.get("sources") or [])]
+            for source in sources:
+                if "path" not in source:
+                    continue  # External chart/ref with no repository directory.
+                path = (root / source["path"]).resolve()
+                if deferred.is_relative_to(path) or path.is_relative_to(deferred):
+                    raise ValueError(f"{relative}: source.path {source['path']!r} "
+                                     "overlaps the Hermes monitoring candidate")
+
+    actual = []
+    for path in sorted(deferred.iterdir()):
+        if path.suffix not in {".yaml", ".yml"}:
+            continue
+        if path.is_symlink():
+            raise ValueError(f"{path.relative_to(root)}: candidate manifests must not be symlinks")
+        actual.extend(identity(doc) for doc in parse_yaml(path.read_text(encoding="utf-8"), str(path)))
+    if set(actual) != expected or len(actual) != len(expected):
+        raise ValueError("Hermes monitoring candidate must contain each of its four resource identities exactly once")
+    print("PASS: Hermes monitoring candidate is outside declared Argo CD sources.")
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     files = sorted(
@@ -69,6 +113,8 @@ def main():
                 helm_values = source.get("helm", {}).get("values")
                 if helm_values is not None:
                     parse_yaml(helm_values, f"{relative} embedded Helm values")
+
+    validate_deferred_hermes_monitoring(root, resources)
 
     nested = [
         str(path.relative_to(root))

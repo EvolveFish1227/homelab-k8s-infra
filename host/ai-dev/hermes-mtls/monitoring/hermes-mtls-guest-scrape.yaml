@@ -1,0 +1,25 @@
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: hermes-mtls-guest
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack
+spec:
+  scheme: HTTP
+  metricsPath: /metrics
+  scrapeInterval: 30s
+  scrapeTimeout: 5s
+  sampleLimit: 12
+  staticConfigs:
+    - targets: ['192.168.122.10:9913']
+      labels:
+        instance: ai-dev
+  relabelings:
+    - action: replace
+      targetLabel: job
+      replacement: hermes-mtls-guest
+  metricRelabelings:
+    - action: keep
+      sourceLabels: [__name__]
+      regex: 'node_textfile_scrape_error|hermes_mtls_guest_(check_timestamp_seconds|installed|installed_not_after_seconds|served_verified|transaction_pending|renewal_ok|client_ca_not_after_seconds)'
