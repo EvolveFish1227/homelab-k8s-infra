@@ -540,7 +540,20 @@ def replicate(repo, source, family, stamp, family_dir, dest_dir, used):
     return used
 
 
-def run(cfg, *, verify_only):
+def verify_generation(repo, family_dir, family, stamp):
+    with repo.folder(family_dir, stamp) as folder:
+        record, _ = repo.manifest(folder, family, stamp, verify=True)
+        require(same_entry(family_dir, stamp, folder), "replica generation changed")
+    require(same_entry(repo.dest, family, family_dir), "replica family changed")
+    repo.check_path()
+    emit("verified", family=family, generation=stamp, bytes=record["bytes"],
+         verified_at=record["verified_at"])
+
+
+def run(cfg, *, verify_only, selection=None):
+    if selection is not None:
+        family, stamp = selection
+        require(verify_only and family in FAMILIES and generation(stamp), "invalid verification selection")
     dest_cfg = cfg["destination"]
     with contextlib.ExitStack() as stack:
         safe_ancestors(dest_cfg["path"])
@@ -558,6 +571,10 @@ def run(cfg, *, verify_only):
             require(source.disk != repo.disk, "source and destination share a physical device")
         stack.enter_context(lock(dst, ".replica.lock", repo.mount, 0,
                                  fcntl.LOCK_SH if verify_only else fcntl.LOCK_EX, create=not verify_only))
+        if selection is not None:
+            with repo.folder(dst, family) as family_dir:
+                verify_generation(repo, family_dir, family, stamp)
+            return
         families = {}
         for family in FAMILIES:
             fd = stack.enter_context(repo.folder(dst, family, create=not verify_only))
@@ -572,10 +589,7 @@ def run(cfg, *, verify_only):
                 require(stamps, "no verified generations in destination family")
                 for stamp in sorted(stamps):
                     require(generation(stamp), "unexpected repository entry")
-                    with repo.folder(fd, stamp) as folder:
-                        record, _ = repo.manifest(folder, family, stamp, verify=True)
-                    emit("verified", family=family, generation=stamp, bytes=record["bytes"],
-                         verified_at=record["verified_at"])
+                    verify_generation(repo, fd, family, stamp)
             repo.check_path()
         else:
             used = repo.inventory(families)
@@ -596,13 +610,19 @@ def run(cfg, *, verify_only):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="/etc/homelab-backup-replica/config.json")
-    parser.add_argument("--verify-only", action="store_true", help="verify completed destination copies without the HDD")
+    parser.add_argument("--verify-only", nargs="?", const="all", metavar="FAMILY:GENERATION",
+                        help="verify all destination copies or one exact generation without the HDD")
     args = parser.parse_args()
     os.umask(0o077)
     try:
         require(os.geteuid() == os.getegid() == 0, "owner-root execution required")
         safe_path(args.config)
-        run(load_config(args.config), verify_only=args.verify_only)
+        selection = None
+        if args.verify_only not in (None, "all"):
+            family, separator, stamp = args.verify_only.partition(":")
+            require(separator and family in FAMILIES and generation(stamp), "invalid verification selection")
+            selection = (family, stamp)
+        run(load_config(args.config), verify_only=args.verify_only is not None, selection=selection)
     except Rejected as exc:
         emit("failed", reason=str(exc))
         return 1
@@ -610,7 +630,10 @@ def main():
         emit("failed", errno=exc.errno,
              reason="filesystem or device operation failed")
         return 1
-    emit("complete", operation="verify" if args.verify_only else "replicate")
+    if selection is not None:
+        emit("complete", operation="verify", family=family, generation=stamp)
+    else:
+        emit("complete", operation="verify" if args.verify_only else "replicate")
     return 0
 
 

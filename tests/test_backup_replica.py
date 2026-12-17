@@ -344,6 +344,96 @@ class ReplicationTests(unittest.TestCase):
         self.assertTrue((self.dst / "postgres" / SECOND).exists())
         self.assertTrue((self.dst / "k3s" / FIRST).exists())
 
+    def selected(self, family="postgres", stamp=FIRST):
+        replica.run(self.cfg, verify_only=True, selection=(family, stamp))
+
+    def test_selected_after_partial_replication(self):
+        self.pair("k3s", FIRST, bad=b"corrupt")
+        with self.assertRaisesRegex(replica.Rejected, "sidecar format"):
+            self.run_copy()
+        self.selected()
+        with self.assertRaisesRegex(replica.Rejected, "no verified generations"):
+            replica.run(self.cfg, verify_only=True)
+
+    def test_selected_ignores_missing_family(self):
+        self.run_copy()
+        shutil.rmtree(self.dst / "k3s")
+        self.selected()
+        with self.assertRaises(FileNotFoundError):
+            self.selected("k3s")
+        with self.assertRaises(FileNotFoundError):
+            replica.run(self.cfg, verify_only=True)
+
+    def test_selected_ignores_unrelated_corruption(self):
+        self.pair("postgres", SECOND)
+        self.run_copy()
+        other = self.dst / "postgres" / SECOND / "receipt.json"
+        self.put(other, b"corrupt")
+        self.put(self.dst / "k3s" / FIRST / "k3s-control-plane.tar", b"corrupt")
+        self.selected()
+        with self.assertRaisesRegex(replica.Rejected, "invalid replica receipt"):
+            self.selected(stamp=SECOND)
+        with self.assertRaisesRegex(replica.Rejected, "invalid replica receipt"):
+            replica.run(self.cfg, verify_only=True)
+
+    def test_selected_verification_after_hdd_loss(self):
+        self.run_copy()
+        if self.guest:
+            subprocess.run(["umount", str(self.src)], check=True)
+            self.addCleanup(subprocess.run, ["mount", os.environ["REPLICA_VM_LOOP"], str(self.src)], check=True)
+        else:
+            self.cfg["source"]["path"] = str(self.root / "absent")
+        self.selected("k3s")
+        self.selected("postgres")
+
+    def test_selected_rejects_archive_sidecar_receipt_and_permissions(self):
+        self.run_copy()
+        folder = self.dst / "postgres" / FIRST
+        archive, sidecar = replica.names("postgres", FIRST)
+        for name in (archive, sidecar, "receipt.json"):
+            with self.subTest(name=name):
+                path = folder / name
+                data = path.read_bytes()
+                self.put(path, b"x" * len(data))
+                try:
+                    with self.assertRaises(replica.Rejected):
+                        self.selected()
+                finally:
+                    self.put(path, data)
+                path.chmod(0o644)
+                try:
+                    with self.assertRaises(replica.Rejected):
+                        self.selected()
+                finally:
+                    path.chmod(0o600)
+        self.selected()
+
+    def test_selected_rejects_invalid_selectors_and_replication(self):
+        for family, stamp in (("../postgres", FIRST), ("postgres", "../" + FIRST),
+                              ("k3s", "20261316T010203Z"), ("k3s", ".incoming")):
+            with self.subTest(family=family, stamp=stamp):
+                with self.assertRaisesRegex(replica.Rejected, "invalid verification selection"):
+                    self.selected(family, stamp)
+        with self.assertRaisesRegex(replica.Rejected, "invalid verification selection"):
+            replica.run(self.cfg, verify_only=False, selection=("postgres", FIRST))
+
+    def test_selected_obeys_shared_repository_lock(self):
+        self.run_copy()
+        with (self.dst / ".replica.lock").open("rb") as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(replica.Rejected, "repository or backup producer lock busy"):
+                self.selected()
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            self.selected()
+            with self.assertRaisesRegex(replica.Rejected, "repository or backup producer lock busy"):
+                self.run_copy()
+
+    def test_selected_checks_destination_pin(self):
+        self.run_copy()
+        self.cfg["destination"]["inode"] += 1
+        with self.assertRaisesRegex(replica.Rejected, "destination directory inode changed"):
+            self.selected()
+
     def test_shared_disk_rejected(self):
         if self.guest:
             self.disk["hdd"] = self.disk["nvme"]
@@ -354,6 +444,31 @@ class ReplicationTests(unittest.TestCase):
             self.volume.return_value = Path("same-disk")
             with self.assertRaisesRegex(replica.Rejected, "share a physical device"):
                 self.run_copy()
+
+
+class VerificationUnitTests(unittest.TestCase):
+    def test_verifier_keeps_resource_bounds_and_has_no_source_requirement(self):
+        root = Path(__file__).resolve().parents[1]
+        units = root / "systemd"
+        worker = (units / "homelab-backup-replica.service").read_text().splitlines()
+        verifier = (units / "homelab-backup-verify@.service").read_text().splitlines()
+        controls = ("CPUQuota=", "MemoryHigh=", "MemoryMax=", "MemorySwapMax=", "TasksMax=",
+                    "TimeoutStartSec=", "TimeoutStartFailureMode=", "TimeoutStopSec=", "KillMode=")
+        self.assertEqual([line for line in worker if line.startswith(controls)],
+                         [line for line in verifier if line.startswith(controls)])
+        self.assertIn("User=root", verifier)
+        self.assertIn("NoNewPrivileges=yes", verifier)
+        self.assertIn("CapabilityBoundingSet=", verifier)
+        self.assertIn("ProtectSystem=strict", verifier)
+        self.assertIn("ReadOnlyPaths=/var/lib/homelab-backup-replica", verifier)
+        self.assertNotIn("[Install]", verifier)
+        self.assertFalse(any(line.startswith(("AssertPathIsMountPoint=", "ReadWritePaths=", "RequiresMountsFor=",
+                                              "After=mnt-disk1.mount")) for line in verifier))
+        site = root / "host/homeserver/backup-replica"
+        copy_io = (site / "20-io.conf.example").read_text().splitlines()
+        verify_io = (site / "20-verify-io.conf.example").read_text().splitlines()
+        self.assertEqual([line for line in copy_io if "NVME_CHARGE_DEVICE" in line],
+                         [line for line in verify_io if line.startswith(("IOReadBandwidthMax=", "IOWriteBandwidthMax="))])
 
 
 if __name__ == "__main__":
