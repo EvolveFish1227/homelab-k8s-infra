@@ -1,0 +1,19 @@
+{
+  "source": {
+    "path": "/mnt/disk1",
+    "uuid": "OWNER_READBACK_HDD_EXT4_UUID",
+    "disk": "/dev/disk/by-id/OWNER_READBACK_HDD_WHOLE_DISK",
+    "inode": null
+  },
+  "destination": {
+    "path": "/var/lib/homelab-backup-replica",
+    "uuid": "OWNER_READBACK_ROOT_EXT4_UUID",
+    "disk": "/dev/disk/by-id/OWNER_READBACK_NVME_WHOLE_DISK",
+    "inode": null
+  },
+  "source_uids": {"postgres": null, "k3s": 0},
+  "keep": {"postgres": 14, "k3s": 8},
+  "limit_bytes": 5368709120,
+  "reserve_bytes": 107374182400,
+  "prune": false
+}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Proposed daily HomeServer backup replication window
+
+[Timer]
+OnCalendar=*-*-* 06:00:00
+RandomizedDelaySec=15min
+Persistent=false
+Unit=homelab-backup-replica.service
+
+[Install]
+WantedBy=timers.target

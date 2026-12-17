@@ -1,0 +1,45 @@
+[Unit]
+Description=Verify and replicate completed HomeServer backups to the encrypted NVMe
+After=mnt-disk1.mount
+AssertPathIsMountPoint=/mnt/disk1
+AssertPathExists=/etc/systemd/system/homelab-backup-replica.service.d/20-io.conf
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/homelab-backup-replica.py
+TimeoutStartSec=25min
+TimeoutStartFailureMode=kill
+TimeoutStopSec=10s
+KillMode=control-group
+Restart=no
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/homelab-backup-replica
+InaccessiblePaths=-/etc/rancher -/var/lib/rancher -/etc/ssh -/srv -/mnt/storage
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+PrivateDevices=no
+DevicePolicy=closed
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+CPUQuota=20%
+MemoryAccounting=yes
+MemoryHigh=96M
+MemoryMax=160M
+MemorySwapMax=0
+TasksAccounting=yes
+TasksMax=8
+IOAccounting=yes

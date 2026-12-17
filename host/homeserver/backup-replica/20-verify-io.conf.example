@@ -1,0 +1,4 @@
+# Use the same independently verified NVMe charge device as the replica unit.
+[Service]
+IOReadBandwidthMax=/dev/disk/by-id/OWNER_VERIFIED_NVME_CHARGE_DEVICE 8388608
+IOWriteBandwidthMax=/dev/disk/by-id/OWNER_VERIFIED_NVME_CHARGE_DEVICE 4194304
